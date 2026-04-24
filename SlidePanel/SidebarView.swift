@@ -17,7 +17,6 @@ struct IconStripView: View {
                         SiteIcon(
                             site: site,
                             isSelected: appState.selectedSiteId == site.id,
-                            isMuted: sessionStore.isMuted(site.id),
                             isSleeping: sessionStore.isSleeping(site.id)
                         )
                             .contentShape(Rectangle())
@@ -48,16 +47,6 @@ struct IconStripView: View {
                                 .disabled(site.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                                 Divider()
-
-                                Button {
-                                    sessionStore.toggleMute(for: site.id)
-                                } label: {
-                                    Label(
-                                        sessionStore.isMuted(site.id) ? "Unmute" : "Mute",
-                                        systemImage: sessionStore.isMuted(site.id) ? "speaker.wave.2" : "speaker.slash"
-                                    )
-                                }
-                                .disabled(!canToggleSessionState(for: site))
 
                                 Button {
                                     if sessionStore.isSleeping(site.id) {
@@ -119,10 +108,6 @@ struct IconStripView: View {
     private func canSleep(_ site: WebSite) -> Bool {
         sessionStore.isSleeping(site.id) || sessionStore.loadedCoordinator(for: site.id) != nil
     }
-
-    private func canToggleSessionState(for site: WebSite) -> Bool {
-        sessionStore.isSleeping(site.id) || sessionStore.loadedCoordinator(for: site.id) != nil
-    }
 }
 
 // MARK: - Site Icon (Favicon from web)
@@ -130,7 +115,6 @@ struct IconStripView: View {
 struct SiteIcon: View {
     let site: WebSite
     let isSelected: Bool
-    let isMuted: Bool
     let isSleeping: Bool
 
     var body: some View {
@@ -153,14 +137,14 @@ struct SiteIcon: View {
                 .padding(.horizontal, 3)
         )
         .overlay(alignment: .bottomTrailing) {
-            if isSleeping || isMuted {
-                Image(systemName: isSleeping ? "moon.fill" : "speaker.slash.fill")
+            if isSleeping {
+                Image(systemName: "moon.fill")
                     .font(.system(size: 6, weight: .bold))
                     .foregroundStyle(.white)
                     .padding(2.5)
                     .background(
                         Circle()
-                            .fill(isSleeping ? Color.indigo : Color.secondary)
+                            .fill(Color.indigo)
                     )
                     .offset(x: -5, y: -4)
             }
@@ -200,9 +184,6 @@ struct SiteIcon: View {
     private var helpText: String {
         if isSleeping {
             return "\(site.name) (Sleeping)"
-        }
-        if isMuted {
-            return "\(site.name) (Muted)"
         }
         return site.name
     }

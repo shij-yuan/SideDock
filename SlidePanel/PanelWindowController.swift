@@ -143,6 +143,12 @@ final class PanelWindowController: NSObject, NSWindowDelegate {
             display: false
         )
         panel.orderFrontRegardless()
+        appState.updatePanelVisibility(true)
+        NotificationCenter.default.post(
+            name: .panelVisibilityDidChange,
+            object: panel,
+            userInfo: ["isVisible": true]
+        )
         NSApp.activate(ignoringOtherApps: true)
 
         NSAnimationContext.runAnimationGroup({ ctx in
@@ -179,8 +185,15 @@ final class PanelWindowController: NSObject, NSWindowDelegate {
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             self.panel.animator().setFrame(target, display: true)
         }, completionHandler: { [weak self] in
-            self?.panel.orderOut(nil)
-            self?.panel.isSliding = false
+            guard let self else { return }
+            self.appState.updatePanelVisibility(false)
+            NotificationCenter.default.post(
+                name: .panelVisibilityDidChange,
+                object: self.panel,
+                userInfo: ["isVisible": false]
+            )
+            self.panel.orderOut(nil)
+            self.panel.isSliding = false
         })
     }
 

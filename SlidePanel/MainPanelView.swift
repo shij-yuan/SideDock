@@ -18,17 +18,25 @@ final class WebSessionStore: ObservableObject {
     private var recentSiteIDs: [UUID] = []
     private var pendingAutoSleep: [UUID: DispatchWorkItem] = [:]
     private var pendingSuspensionTokens: [UUID: UUID] = [:]
+    private var pendingSuspensionModes: [UUID: SuspensionMode] = [:]
+    private var pendingSuspensionTimeouts: [UUID: DispatchWorkItem] = [:]
 
     @Published private(set) var manualSleepingSiteIDs: Set<UUID> = []
     @Published private(set) var lightSleepingSiteIDs: Set<UUID> = []
     @Published private(set) var restoringSiteIDs: Set<UUID> = []
-    @Published private(set) var mutedSiteIDs: Set<UUID> = []
     @Published private(set) var snapshotRevision = 0
     @Published private(set) var coordinatorRevision = 0
 
-    private let warmSiteLimit = 3
-    private let autoLightSleepDelay: TimeInterval = 45
+    private let warmSiteLimit = 1
+    private let autoLightSleepDelay: TimeInterval = 5 * 60
+    private let suspensionSnapshotTimeout: TimeInterval = 1.2
     private let maxSnapshotCount = 8
+
+    deinit {
+        pendingAutoSleep.values.forEach { $0.cancel() }
+        pendingSuspensionTimeouts.values.forEach { $0.cancel() }
+        coordinators.values.forEach { $0.prepareForSleep() }
+    }
 
     @discardableResult
     func activate(_ site: WebSite, allSites: [WebSite]) -> WebViewCoordinator {
@@ -47,7 +55,6 @@ final class WebSessionStore: ObservableObject {
         }
 
         let coordinator = WebViewCoordinator()
-        coordinator.setPageMuted(mutedSiteIDs.contains(site.id))
         coordinator.onPageReady = { [weak self] in
             self?.finishRestoring(site.id)
         }
@@ -100,10 +107,6 @@ final class WebSessionStore: ObservableObject {
         restoringSiteIDs.contains(siteId)
     }
 
-    func isMuted(_ siteId: UUID) -> Bool {
-        mutedSiteIDs.contains(siteId)
-    }
-
     func canGoBack(_ siteId: UUID) -> Bool {
         coordinators[siteId]?.canGoBack ?? false
     }
@@ -139,30 +142,32 @@ final class WebSessionStore: ObservableObject {
         coordinators[siteId]?.goForward()
     }
 
-    func toggleMute(for siteId: UUID) {
-        let shouldMute = !mutedSiteIDs.contains(siteId)
-        var updatedMutedIDs = mutedSiteIDs
-
-        if shouldMute {
-            updatedMutedIDs.insert(siteId)
-        } else {
-            updatedMutedIDs.remove(siteId)
-        }
-
-        mutedSiteIDs = updatedMutedIDs
-        coordinators[siteId]?.setPageMuted(shouldMute)
-    }
-
     func sleep(_ siteId: UUID) {
         suspend(siteId: siteId, mode: .manual)
     }
 
     func wake(_ siteId: UUID) {
-        pendingSuspensionTokens.removeValue(forKey: siteId)
+        cancelPendingSuspension(for: siteId)
         cancelAutoSleep(for: siteId)
         restoringSiteIDs.remove(siteId)
         manualSleepingSiteIDs.remove(siteId)
         lightSleepingSiteIDs.remove(siteId)
+    }
+
+    func prepareForHiddenPanel(allSites: [WebSite], selectedSiteId: UUID?) {
+        pendingAutoSleep.values.forEach { $0.cancel() }
+        pendingAutoSleep.removeAll()
+
+        let validIDs = Set(allSites.map(\.id))
+        recentSiteIDs.removeAll { !validIDs.contains($0) }
+
+        for siteId in Array(coordinators.keys) where validIDs.contains(siteId) {
+            guard !manualSleepingSiteIDs.contains(siteId) else { continue }
+            guard siteId != selectedSiteId else {
+                continue
+            }
+            suspend(siteId: siteId, mode: .light)
+        }
     }
 
     func removeMissingSites(keeping sites: [WebSite]) {
@@ -176,16 +181,14 @@ final class WebSessionStore: ObservableObject {
         for siteId in pendingAutoSleep.keys where !validIDs.contains(siteId) {
             cancelAutoSleep(for: siteId)
         }
-        for siteId in pendingSuspensionTokens.keys where !validIDs.contains(siteId) {
-            pendingSuspensionTokens.removeValue(forKey: siteId)
+        for siteId in Array(pendingSuspensionTokens.keys) where !validIDs.contains(siteId) {
+            cancelPendingSuspension(for: siteId)
         }
-
         snapshots = snapshots.filter { validIDs.contains($0.key) }
         recentSiteIDs.removeAll { !validIDs.contains($0) }
         manualSleepingSiteIDs = Set(manualSleepingSiteIDs.filter { validIDs.contains($0) })
         lightSleepingSiteIDs = Set(lightSleepingSiteIDs.filter { validIDs.contains($0) })
         restoringSiteIDs = Set(restoringSiteIDs.filter { validIDs.contains($0) })
-        mutedSiteIDs = Set(mutedSiteIDs.filter { validIDs.contains($0) })
     }
 
     func refreshThermalState(allSites: [WebSite], selectedSiteId: UUID?) {
@@ -235,18 +238,48 @@ final class WebSessionStore: ObservableObject {
         pendingAutoSleep.removeValue(forKey: siteId)
     }
 
+    private func cancelPendingSuspension(for siteId: UUID) {
+        pendingSuspensionTokens.removeValue(forKey: siteId)
+        pendingSuspensionModes.removeValue(forKey: siteId)
+        pendingSuspensionTimeouts[siteId]?.cancel()
+        pendingSuspensionTimeouts.removeValue(forKey: siteId)
+    }
+
     private func suspend(siteId: UUID, mode: SuspensionMode) {
         cancelAutoSleep(for: siteId)
 
+        if let pendingMode = pendingSuspensionModes[siteId] {
+            if pendingMode == .manual || mode == .light {
+                return
+            }
+            pendingSuspensionModes[siteId] = .manual
+            return
+        }
+
         let token = UUID()
         pendingSuspensionTokens[siteId] = token
+        pendingSuspensionModes[siteId] = mode
 
         guard let coordinator = coordinators[siteId] else {
             finishSuspension(siteId: siteId, coordinator: nil, token: token, mode: mode, snapshot: nil)
             return
         }
 
-        coordinator.captureSnapshot { [weak self] image in
+        coordinator.reduceBackgroundActivity()
+
+        let timeout = DispatchWorkItem { [weak self, weak coordinator] in
+            self?.finishSuspension(
+                siteId: siteId,
+                coordinator: coordinator,
+                token: token,
+                mode: mode,
+                snapshot: nil
+            )
+        }
+        pendingSuspensionTimeouts[siteId] = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + suspensionSnapshotTimeout, execute: timeout)
+
+        coordinator.captureSnapshot { [weak self, weak coordinator] image in
             DispatchQueue.main.async {
                 self?.finishSuspension(
                     siteId: siteId,
@@ -268,6 +301,9 @@ final class WebSessionStore: ObservableObject {
     ) {
         guard pendingSuspensionTokens[siteId] == token else { return }
         pendingSuspensionTokens.removeValue(forKey: siteId)
+        let resolvedMode = pendingSuspensionModes.removeValue(forKey: siteId) ?? mode
+        pendingSuspensionTimeouts[siteId]?.cancel()
+        pendingSuspensionTimeouts.removeValue(forKey: siteId)
 
         if let snapshot {
             storeSnapshot(snapshot, for: siteId)
@@ -282,7 +318,7 @@ final class WebSessionStore: ObservableObject {
 
         restoringSiteIDs.remove(siteId)
 
-        switch mode {
+        switch resolvedMode {
         case .manual:
             manualSleepingSiteIDs.insert(siteId)
             lightSleepingSiteIDs.remove(siteId)
@@ -319,6 +355,8 @@ final class WebSessionStore: ObservableObject {
 struct MainPanelView: View {
     @EnvironmentObject var appState: AppState
     @StateObject private var sessionStore = WebSessionStore()
+    @State private var isPanelVisible = false
+    @State private var pendingVisibleSelectionSync: DispatchWorkItem?
 
     private var selectedSite: WebSite? {
         guard let selectedSiteId = appState.selectedSiteId else { return appState.sites.first }
@@ -377,13 +415,18 @@ struct MainPanelView: View {
         .frame(minWidth: 280, minHeight: 300)
         .animation(.easeOut(duration: 0.18), value: isShowingSettings)
         .onAppear {
+            isPanelVisible = appState.isPanelVisible
             sessionStore.removeMissingSites(keeping: appState.sites)
-            syncSelectionState()
+            syncSelectionStateForCurrentVisibility()
         }
         .onChange(of: siteIDs) { _ in
             let sites = appState.sites
             sessionStore.removeMissingSites(keeping: sites)
-            sessionStore.refreshThermalState(allSites: sites, selectedSiteId: appState.selectedSiteId)
+            if isPanelVisible {
+                sessionStore.refreshThermalState(allSites: sites, selectedSiteId: appState.selectedSiteId)
+            } else {
+                sessionStore.prepareForHiddenPanel(allSites: sites, selectedSiteId: appState.selectedSiteId)
+            }
             let hasValidSelection = appState.selectedSiteId.map { selectedID in
                 sites.contains(where: { $0.id == selectedID })
             } ?? false
@@ -394,6 +437,12 @@ struct MainPanelView: View {
         }
         .onReceive(appState.$selectedSiteId) { _ in
             syncSelectionState()
+        }
+        .onReceive(appState.$isPanelVisible.removeDuplicates()) { visible in
+            handlePanelVisibilityChange(visible)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .panelVisibilityDidChange)) { notification in
+            handlePanelVisibilityChange(notification)
         }
         .onReceive(
             currentURLPublisher(for: selectedCoordinator)
@@ -408,7 +457,7 @@ struct MainPanelView: View {
             appState.syncCurrentPage(url: selectedCoordinator.currentURL, title: newTitle)
         }
         .onReceive(NotificationCenter.default.publisher(for: .reloadVisiblePage)) { _ in
-            guard let selectedSite, !isShowingSettings else { return }
+            guard isPanelVisible, let selectedSite else { return }
             sessionStore.reload(selectedSite)
         }
     }
@@ -452,6 +501,7 @@ struct MainPanelView: View {
                         sessionStore: sessionStore,
                         selectedSiteId: selectedSite?.id
                     )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     if let selectedSite, let selectedSnapshot,
                        isSelectedRestoring || selectedCoordinator == nil {
@@ -478,6 +528,12 @@ struct MainPanelView: View {
             return
         }
 
+        guard isPanelVisible else {
+            appState.currentURL = selectedSite.url
+            sessionStore.prepareForHiddenPanel(allSites: appState.sites, selectedSiteId: selectedSite.id)
+            return
+        }
+
         if sessionStore.isManuallySleeping(selectedSite.id) {
             appState.currentURL = selectedSite.url
             sessionStore.refreshThermalState(allSites: appState.sites, selectedSiteId: selectedSite.id)
@@ -494,6 +550,44 @@ struct MainPanelView: View {
             }
         } else if appState.currentURL != siteURL {
             appState.currentURL = siteURL
+        }
+    }
+
+    private func syncSelectionStateForCurrentVisibility() {
+        if isPanelVisible {
+            scheduleVisibleSelectionSync()
+        } else {
+            syncSelectionState()
+        }
+    }
+
+    private func scheduleVisibleSelectionSync() {
+        pendingVisibleSelectionSync?.cancel()
+
+        let workItem = DispatchWorkItem {
+            guard isPanelVisible else { return }
+            syncSelectionState()
+        }
+        pendingVisibleSelectionSync = workItem
+        DispatchQueue.main.async(execute: workItem)
+    }
+
+    private func handlePanelVisibilityChange(_ notification: Notification) {
+        guard let visible = notification.userInfo?["isVisible"] as? Bool else { return }
+        handlePanelVisibilityChange(visible)
+    }
+
+    private func handlePanelVisibilityChange(_ visible: Bool) {
+        guard isPanelVisible != visible else { return }
+        isPanelVisible = visible
+
+        if visible {
+            sessionStore.removeMissingSites(keeping: appState.sites)
+            scheduleVisibleSelectionSync()
+        } else {
+            pendingVisibleSelectionSync?.cancel()
+            pendingVisibleSelectionSync = nil
+            sessionStore.prepareForHiddenPanel(allSites: appState.sites, selectedSiteId: appState.selectedSiteId)
         }
     }
 
@@ -528,20 +622,19 @@ private struct WebViewDeck: View {
 
     var body: some View {
         ZStack {
-            ForEach(mountedSites) { site in
-                if let coordinator = sessionStore.loadedCoordinator(for: site.id) {
-                    WebContainerView(
-                        coordinator: coordinator,
-                        isVisible: selectedSiteId == site.id
-                    )
-                    .zIndex(selectedSiteId == site.id ? 1 : 0)
-                }
+            if let selectedSite, let coordinator = sessionStore.loadedCoordinator(for: selectedSite.id) {
+                WebContainerView(coordinator: coordinator)
+                    .id(selectedSite.id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var mountedSites: [WebSite] {
-        sites.filter { site in
+    private var selectedSite: WebSite? {
+        guard let selectedSiteId else { return nil }
+        return sites.first { site in
+            site.id == selectedSiteId &&
             !sessionStore.isSleeping(site.id) &&
             sessionStore.loadedCoordinator(for: site.id) != nil &&
             !site.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

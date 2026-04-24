@@ -25,7 +25,7 @@ Built with AppKit, SwiftUI, and WebKit, SideDock focuses on fast access, low int
 - Snapshot-based restore, so waking a tab feels smoother than a blank reload
 - Persistent page list and last selected page restore on relaunch
 - Optional address bar, back/forward/reload controls, and popup handling
-- Per-page mute and manual sleep controls
+- Manual sleep controls for individual pages
 - Chrome cookie import for faster sign-in reuse
 - Simple website data controls in Settings
 

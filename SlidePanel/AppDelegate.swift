@@ -32,13 +32,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func statusBarClicked(_ sender: NSStatusBarButton) {
         guard let event = NSApp.currentEvent else { return }
         if event.type == .rightMouseUp {
-            showContextMenu(relativeTo: sender)
+            showStatusMenu()
         } else {
             togglePanel()
         }
     }
 
-    private func showContextMenu(relativeTo button: NSStatusBarButton) {
+    private func showStatusMenu() {
+        guard let button = statusItem?.button else { return }
+        let previousTarget = button.target
+        let previousAction = button.action
         let menu = NSMenu()
 
         let toggleItem = NSMenuItem(
@@ -59,7 +62,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         quitItem.target = self
         menu.addItem(quitItem)
 
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 5), in: button)
+        statusItem?.menu = menu
+        button.target = nil
+        button.action = nil
+        button.performClick(nil)
+        statusItem?.menu = nil
+        button.target = previousTarget
+        button.action = previousAction
     }
 
     // MARK: - Panel

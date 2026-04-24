@@ -6,6 +6,7 @@ final class AppState: ObservableObject {
     @Published var sites: [WebSite] = []
     @Published var selectedSiteId: UUID?
     @Published var isShowingSettings = false
+    @Published private(set) var isPanelVisible = false
 
     @Published var hotkeyKeyCode: UInt32 = 49
     @Published var hotkeyModifiers: UInt32 = 0x0300
@@ -78,6 +79,11 @@ final class AppState: ObservableObject {
 
     func closeSettings() {
         isShowingSettings = false
+    }
+
+    func updatePanelVisibility(_ visible: Bool) {
+        guard isPanelVisible != visible else { return }
+        isPanelVisible = visible
     }
 
     func removeSite(_ site: WebSite) {
@@ -225,6 +231,7 @@ extension Notification.Name {
     static let toggleAlwaysOnTop = Notification.Name("SlidePanel.toggleAlwaysOnTop")
     static let hotkeyDidChange = Notification.Name("SlidePanel.hotkeyDidChange")
     static let reloadVisiblePage = Notification.Name("SlidePanel.reloadVisiblePage")
+    static let panelVisibilityDidChange = Notification.Name("SlidePanel.panelVisibilityDidChange")
 }
 
 // MARK: - UserDefaults Helper

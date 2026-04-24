@@ -18,6 +18,7 @@
 		AA1000000000000000000009 /* AddressBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000000000000000000009 /* AddressBarView.swift */; };
 		AA100000000000000000000A /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA200000000000000000000A /* SettingsView.swift */; };
 		AA100000000000000000000B /* WebViewCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA200000000000000000000B /* WebViewCoordinator.swift */; };
+		AA100000000000000000000C /* ChromeCookieImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA200000000000000000000C /* ChromeCookieImporter.swift */; };
 		AA100000000000000000000D /* CookieManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA200000000000000000000D /* CookieManager.swift */; };
 		AA100000000000000000000E /* HotkeyManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA200000000000000000000E /* HotkeyManager.swift */; };
 		AA100000000000000000000F /* WindowManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA200000000000000000000F /* WindowManager.swift */; };
@@ -37,6 +38,7 @@
 		AA2000000000000000000009 /* AddressBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressBarView.swift; sourceTree = "<group>"; };
 		AA200000000000000000000A /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		AA200000000000000000000B /* WebViewCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebViewCoordinator.swift; sourceTree = "<group>"; };
+		AA200000000000000000000C /* ChromeCookieImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChromeCookieImporter.swift; sourceTree = "<group>"; };
 		AA200000000000000000000D /* CookieManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CookieManager.swift; sourceTree = "<group>"; };
 		AA200000000000000000000E /* HotkeyManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotkeyManager.swift; sourceTree = "<group>"; };
 		AA200000000000000000000F /* WindowManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowManager.swift; sourceTree = "<group>"; };
@@ -80,6 +82,7 @@
 				AA2000000000000000000009 /* AddressBarView.swift */,
 				AA200000000000000000000A /* SettingsView.swift */,
 				AA200000000000000000000B /* WebViewCoordinator.swift */,
+				AA200000000000000000000C /* ChromeCookieImporter.swift */,
 				AA200000000000000000000D /* CookieManager.swift */,
 				AA200000000000000000000E /* HotkeyManager.swift */,
 				AA200000000000000000000F /* WindowManager.swift */,
@@ -179,6 +182,7 @@
 				AA1000000000000000000009 /* AddressBarView.swift in Sources */,
 				AA100000000000000000000A /* SettingsView.swift in Sources */,
 				AA100000000000000000000B /* WebViewCoordinator.swift in Sources */,
+				AA100000000000000000000C /* ChromeCookieImporter.swift in Sources */,
 				AA100000000000000000000D /* CookieManager.swift in Sources */,
 				AA100000000000000000000E /* HotkeyManager.swift in Sources */,
 				AA100000000000000000000F /* WindowManager.swift in Sources */,

@@ -13,36 +13,23 @@ final class WebViewCoordinator: NSObject, ObservableObject {
     var onPageFailed: (() -> Void)?
 
     private var popupWindows: [NSWindow] = []
+    private var popupCloseObservers: [ObjectIdentifier: NSObjectProtocol] = [:]
     private var webViewStorage: WKWebView?
     private var observationCancellables: Set<AnyCancellable> = []
-    private var isPageMuted = false
+    private static let sharedProcessPool = WKProcessPool()
 
     var webView: WKWebView {
         if let existing = webViewStorage {
             return existing
         }
 
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
-        config.preferences.setValue(true, forKey: "developerExtrasEnabled")
-        config.applicationNameForUserAgent = Self.applicationUserAgentToken
-
-        let prefs = WKWebpagePreferences()
-        prefs.allowsContentJavaScript = true
-        config.defaultWebpagePreferences = prefs
-        config.mediaTypesRequiringUserActionForPlayback = []
-        config.allowsAirPlayForMediaPlayback = true
-
-        let wv = WKWebView(frame: .zero, configuration: config)
+        let wv = WKWebView(frame: .zero, configuration: Self.makeWebViewConfiguration())
         wv.navigationDelegate = self
         wv.uiDelegate = self
         wv.allowsBackForwardNavigationGestures = true
         wv.allowsMagnification = true
 
         setupKVO(for: wv)
-        if isPageMuted {
-            applyMutedState(to: wv)
-        }
         webViewStorage = wv
         return wv
     }
@@ -51,10 +38,88 @@ final class WebViewCoordinator: NSObject, ObservableObject {
         webViewStorage != nil
     }
 
-    private static let applicationUserAgentToken = "SideDock/1.0"
-
     override init() {
         super.init()
+    }
+
+    deinit {
+        closePopupWindows()
+        observationCancellables.removeAll()
+        if let webViewStorage {
+            webViewStorage.stopLoading()
+            webViewStorage.navigationDelegate = nil
+            webViewStorage.uiDelegate = nil
+        }
+    }
+
+    static func makeWebViewConfiguration() -> WKWebViewConfiguration {
+        let config = WKWebViewConfiguration()
+        config.processPool = sharedProcessPool
+        config.websiteDataStore = .default()
+
+        let prefs = WKWebpagePreferences()
+        prefs.allowsContentJavaScript = true
+        config.defaultWebpagePreferences = prefs
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.allowsAirPlayForMediaPlayback = true
+        config.userContentController.addUserScript(makeChatGPTPerformanceUserScript())
+
+#if DEBUG
+        config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+#endif
+
+        return config
+    }
+
+    private static func makeChatGPTPerformanceUserScript() -> WKUserScript {
+        let source = """
+        (() => {
+            const host = window.location.hostname;
+            if (host !== "chatgpt.com" && !host.endsWith(".chatgpt.com") && host !== "chat.openai.com") {
+                return;
+            }
+
+            const styleId = "sidedock-chatgpt-performance-style";
+            if (document.getElementById(styleId)) {
+                return;
+            }
+
+            const style = document.createElement("style");
+            style.id = styleId;
+            style.textContent = `
+                :where(
+                    main article,
+                    main [data-testid^="conversation-turn"],
+                    main [data-message-author-role],
+                    main [class*="group/conversation-turn"]
+                ) {
+                    content-visibility: auto !important;
+                    contain-intrinsic-size: 320px !important;
+                }
+
+                :where(main pre, main table) {
+                    contain: paint !important;
+                }
+
+                :where(
+                    nav a[href^="/c/"],
+                    aside a[href^="/c/"],
+                    [data-testid="history-item"]
+                ) {
+                    content-visibility: auto !important;
+                    contain-intrinsic-size: 44px !important;
+                }
+            `;
+
+            (document.head || document.documentElement).appendChild(style);
+        })();
+        """
+
+        return WKUserScript(
+            source: source,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        )
     }
 
     // MARK: - KVO Bindings
@@ -120,8 +185,19 @@ final class WebViewCoordinator: NSObject, ObservableObject {
 
     func stopLoading() { webViewStorage?.stopLoading() }
 
+    func reduceBackgroundActivity() {
+        guard let webViewStorage else { return }
+        webViewStorage.stopLoading()
+        if #available(macOS 12.0, *) {
+            webViewStorage.pauseAllMediaPlayback(completionHandler: nil)
+        }
+    }
+
     func captureSnapshot(completion: @escaping (NSImage?) -> Void) {
-        guard let webViewStorage, !webViewStorage.bounds.isEmpty else {
+        guard let webViewStorage,
+              !webViewStorage.bounds.isEmpty,
+              webViewStorage.window?.isVisible == true
+        else {
             completion(nil)
             return
         }
@@ -135,19 +211,15 @@ final class WebViewCoordinator: NSObject, ObservableObject {
         }
     }
 
-    func setPageMuted(_ muted: Bool) {
-        isPageMuted = muted
-        guard let webViewStorage else { return }
-        applyMutedState(to: webViewStorage)
-    }
-
     func prepareForSleep() {
-        popupWindows.forEach { $0.close() }
-        popupWindows.removeAll()
+        closePopupWindows()
 
         observationCancellables.removeAll()
         if let webViewStorage {
             webViewStorage.stopLoading()
+            if #available(macOS 12.0, *) {
+                webViewStorage.pauseAllMediaPlayback(completionHandler: nil)
+            }
             webViewStorage.navigationDelegate = nil
             webViewStorage.uiDelegate = nil
         }
@@ -158,80 +230,36 @@ final class WebViewCoordinator: NSObject, ObservableObject {
         canGoForward = false
     }
 
-    private func applyMutedState(to webView: WKWebView) {
-        let mutedValue = isPageMuted ? "true" : "false"
-        let script = """
-        (() => {
-            window.__sideDockMuted = \(mutedValue);
+    private func closePopupWindows() {
+        let windows = popupWindows
+        popupWindows.removeAll()
 
-            const syncMutedState = () => {
-                const muted = !!window.__sideDockMuted;
-                document.querySelectorAll('audio, video').forEach((element) => {
-                    element.muted = muted;
-                    element.defaultMuted = muted;
-                    if (muted) {
-                        element.setAttribute('muted', '');
-                    } else {
-                        element.removeAttribute('muted');
-                    }
-                });
-            };
+        let observers = Array(popupCloseObservers.values)
+        popupCloseObservers.removeAll()
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
 
-            const queueMutedStateSync = () => {
-                if (window.__sideDockMuteSyncQueued) {
-                    return;
-                }
+        windows.forEach { $0.close() }
+    }
 
-                window.__sideDockMuteSyncQueued = true;
-                requestAnimationFrame(() => {
-                    window.__sideDockMuteSyncQueued = false;
-                    syncMutedState();
-                });
-            };
+    private func trackPopupWindow(_ window: NSWindow) {
+        let windowID = ObjectIdentifier(window)
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] note in
+            guard let window = note.object as? NSWindow else { return }
+            self?.removePopupWindow(window)
+        }
+        popupCloseObservers[windowID] = observer
+    }
 
-            const applyMutedStateToElement = (element) => {
-                if (!(element instanceof HTMLMediaElement)) {
-                    return;
-                }
-
-                const muted = !!window.__sideDockMuted;
-                element.muted = muted;
-                element.defaultMuted = muted;
-                if (muted) {
-                    element.setAttribute('muted', '');
-                } else {
-                    element.removeAttribute('muted');
-                }
-            };
-
-            if (!window.__sideDockSyncMediaMute) {
-                window.__sideDockSyncMediaMute = syncMutedState;
-                window.__sideDockQueueMediaSync = queueMutedStateSync;
-                window.__sideDockMuteObserver = new MutationObserver(() => {
-                    window.__sideDockQueueMediaSync();
-                });
-
-                if (document.documentElement) {
-                    window.__sideDockMuteObserver.observe(document.documentElement, {
-                        childList: true,
-                        subtree: true
-                    });
-                }
-
-                window.addEventListener('play', (event) => {
-                    applyMutedStateToElement(event.target);
-                }, true);
-
-                window.addEventListener('loadedmetadata', (event) => {
-                    applyMutedStateToElement(event.target);
-                }, true);
-            }
-
-            window.__sideDockQueueMediaSync();
-        })();
-        """
-
-        webView.evaluateJavaScript(script, completionHandler: nil)
+    private func removePopupWindow(_ window: NSWindow) {
+        popupWindows.removeAll { $0 === window }
+        let windowID = ObjectIdentifier(window)
+        if let observer = popupCloseObservers.removeValue(forKey: windowID) {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 }
 
@@ -290,10 +318,7 @@ extension WebViewCoordinator: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         DispatchQueue.main.async { [weak self] in
             self?.currentURL = webView.url?.absoluteString ?? ""
-            if let self {
-                self.applyMutedState(to: webView)
-                self.onPageReady?()
-            }
+            self?.onPageReady?()
         }
     }
 
@@ -334,7 +359,6 @@ extension WebViewCoordinator: WKUIDelegate {
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        configuration.applicationNameForUserAgent = Self.applicationUserAgentToken
         let popupView = WKWebView(frame: .zero, configuration: configuration)
         popupView.uiDelegate = self
 
@@ -355,15 +379,7 @@ extension WebViewCoordinator: WKUIDelegate {
         window.makeKeyAndOrderFront(nil)
 
         popupWindows.append(window)
-
-        NotificationCenter.default.addObserver(
-            forName: NSWindow.willCloseNotification,
-            object: window,
-            queue: .main
-        ) { [weak self] note in
-            guard let w = note.object as? NSWindow else { return }
-            self?.popupWindows.removeAll { $0 === w }
-        }
+        trackPopupWindow(window)
 
         return popupView
     }
@@ -371,7 +387,7 @@ extension WebViewCoordinator: WKUIDelegate {
     func webViewDidClose(_ webView: WKWebView) {
         guard let window = webView.window else { return }
         window.close()
-        popupWindows.removeAll { $0 === window }
+        removePopupWindow(window)
     }
 
     func webView(
